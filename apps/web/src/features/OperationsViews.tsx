@@ -281,11 +281,17 @@ export function ControllerOperationsView({ session }: { session: UserSession }) 
           </div>
           <div>
             <h3 style={{ margin: '0 0 8px', fontSize: '13.5px' }}>Admit Card Jobs</h3>
-            {jobs.slice(0, 5).map((j) => (
-              <div key={j.id} style={{ fontSize: '12.5px', padding: '6px 0', borderBottom: '1px solid var(--ph-border)' }}>
-                <StatusBadge status={j.status} /> <span className="ph-tabular">{j.completedCount}/{j.totalCount} completed (Failed: {j.failedCount})</span>
-              </div>
-            ))}
+            {jobs.slice(0, 5).map((j) => {
+              const pendingCount = Math.max(0, j.totalCount - j.completedCount - j.failedCount);
+              return (
+                <div key={j.id} style={{ fontSize: '12.5px', padding: '6px 0', borderBottom: '1px solid var(--ph-border)' }}>
+                  <StatusBadge status={j.status} />{' '}
+                  <span className="ph-tabular">
+                    Total: {j.totalCount} | Completed: {j.completedCount} | Pending: {pendingCount} | Failed: {j.failedCount}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         </div>
 
