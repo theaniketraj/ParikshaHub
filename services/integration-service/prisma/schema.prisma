@@ -1,0 +1,88 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model NotificationJob {
+  id                     String   @id @default(uuid()) @db.Uuid
+  businessNotificationId String   @map("business_notification_id")
+  candidateId            String   @map("candidate_id") @db.Uuid
+  channel                String   // SMS | WHATSAPP
+  recipient              String
+  messageBody            String   @map("message_body")
+  status                 String   // PENDING | ACCEPTED | DELIVERED | FAILED | UNKNOWN | FALLBACK_REQUIRED
+  providerMessageId      String?  @map("provider_message_id")
+  attempts               Int      @default(0)
+  createdAt              DateTime @default(now()) @map("created_at")
+  updatedAt              DateTime @updatedAt @map("updated_at")
+
+  @@unique([businessNotificationId, channel])
+  @@index([status])
+  @@map("notification_jobs")
+}
+
+model DepartmentEndpoint {
+  id                 String               @id @default(uuid()) @db.Uuid
+  code               String               @unique
+  name               String
+  webhookUrl         String               @map("webhook_url")
+  hmacSecret         String               @map("hmac_secret")
+  lastSequenceNumber Int                  @default(0) @map("last_sequence_number")
+  deliveries         DepartmentDelivery[]
+
+  @@map("department_endpoints")
+}
+
+model DepartmentDelivery {
+  id             String             @id @default(uuid()) @db.Uuid
+  departmentId   String             @map("department_id") @db.Uuid
+  department     DepartmentEndpoint @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  messageId      String             @unique @map("message_id") @db.Uuid
+  sequenceNumber Int                @map("sequence_number")
+  eventType      String             @map("event_type")
+  payload        Json
+  signature      String
+  status         String             @default("PENDING") // PENDING | ACKNOWLEDGED | FAILED
+  attempts       Int                @default(0)
+  acknowledgedAt DateTime?          @map("acknowledged_at")
+  createdAt      DateTime           @default(now()) @map("created_at")
+
+  @@index([departmentId, status, sequenceNumber])
+  @@map("department_deliveries")
+}
+
+model OutboxEvent {
+  id            String    @id @default(uuid()) @db.Uuid
+  eventId       String    @unique @map("event_id") @db.Uuid
+  eventType     String    @map("event_type")
+  eventVersion  Int       @map("event_version")
+  routingKey    String    @map("routing_key")
+  aggregateId   String    @map("aggregate_id")
+  correlationId String    @map("correlation_id")
+  causationId   String?   @map("causation_id")
+  payload       Json
+  status        String    @default("PENDING")
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now()) @map("next_attempt_at")
+  priority      Int?
+  errorMessage  String?   @map("error_message")
+  occurredAt    DateTime  @map("occurred_at")
+  publishedAt   DateTime? @map("published_at")
+
+  @@index([status, nextAttemptAt])
+  @@map("outbox_events")
+}
+
+model ProcessedEvent {
+  eventId      String   @map("event_id") @db.Uuid
+  consumerName String   @map("consumer_name")
+  processedAt  DateTime @default(now()) @map("processed_at")
+
+  @@id([eventId, consumerName])
+  @@map("processed_events")
+}

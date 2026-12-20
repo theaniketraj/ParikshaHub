@@ -1,0 +1,313 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-parikshahub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-parikshahub}
+      POSTGRES_DB: postgres
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init-databases.sql:/docker-entrypoint-initdb.d/init-databases.sql:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-parikshahub} -d postgres']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    command: ['redis-server', '--appendonly', 'yes']
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-parikshahub}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-parikshahub}
+    ports:
+      - '5672:5672'
+      - '15672:15672'
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  minio:
+    image: pgsty/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-parikshahub}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-parikshahub123}
+    ports:
+      - '9000:9000'
+      - '9001:9001'
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ['CMD', 'mc', 'ready', 'local']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  db-migrate-seed:
+    build:
+      context: .
+      dockerfile: infra/docker/workspace.Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command:
+      - sh
+      - -c
+      - |
+        DATABASE_URL=postgresql://parikshahub:parikshahub@postgres:5432/application_db pnpm --filter @parikshahub/application-service prisma:push &&
+        DATABASE_URL=postgresql://parikshahub:parikshahub@postgres:5432/payment_db pnpm --filter @parikshahub/payment-service prisma:push &&
+        DATABASE_URL=postgresql://parikshahub:parikshahub@postgres:5432/exam_ops_db pnpm --filter @parikshahub/exam-operations-service prisma:push &&
+        DATABASE_URL=postgresql://parikshahub:parikshahub@postgres:5432/assessment_db pnpm --filter @parikshahub/assessment-service prisma:push &&
+        DATABASE_URL=postgresql://parikshahub:parikshahub@postgres:5432/results_db pnpm --filter @parikshahub/results-service prisma:push &&
+        DATABASE_URL=postgresql://parikshahub:parikshahub@postgres:5432/integration_db pnpm --filter @parikshahub/integration-service prisma:push &&
+        DATABASE_URL=postgresql://parikshahub:parikshahub@postgres:5432/application_db pnpm seed
+    restart: 'no'
+
+  payment-gateway:
+    build:
+      context: .
+      dockerfile: infra/docker/workspace.Dockerfile
+    environment:
+      PORT: 4001
+      DATABASE_URL: unused
+    ports:
+      - '4001:4001'
+    command: ['node', 'simulators/payment-gateway/dist/index.js']
+
+  sms-vendor:
+    build:
+      context: .
+      dockerfile: infra/docker/workspace.Dockerfile
+    environment:
+      PORT: 4002
+      DATABASE_URL: unused
+    ports:
+      - '4002:4002'
+    command: ['node', 'simulators/sms-vendor/dist/index.js']
+
+  whatsapp-vendor:
+    build:
+      context: .
+      dockerfile: infra/docker/workspace.Dockerfile
+    environment:
+      PORT: 4003
+      DATABASE_URL: unused
+    ports:
+      - '4003:4003'
+    command: ['node', 'simulators/whatsapp-vendor/dist/index.js']
+
+  scanning-hub:
+    build:
+      context: .
+      dockerfile: infra/docker/workspace.Dockerfile
+    environment:
+      PORT: 4004
+      DATABASE_URL: unused
+    ports:
+      - '4004:4004'
+    command: ['node', 'simulators/scanning-hub/dist/index.js']
+
+  department-endpoint:
+    build:
+      context: .
+      dockerfile: infra/docker/workspace.Dockerfile
+    environment:
+      PORT: 4005
+      DATABASE_URL: unused
+    ports:
+      - '4005:4005'
+    command: ['node', 'simulators/department-endpoint/dist/index.js']
+
+  application-service:
+    build:
+      context: .
+      dockerfile: infra/docker/workspace.Dockerfile
+    depends_on:
+      db-migrate-seed:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      PORT: 3001
+      DATABASE_URL: postgresql://parikshahub:parikshahub@postgres:5432/application_db
+      RABBITMQ_URL: amqp://parikshahub:parikshahub@rabbitmq:5672
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:-parikshahub-dev-jwt-secret-change-in-prod}
+    ports:
+      - '3001:3001'
+    command: ['node', 'services/application-service/dist/index.js']
+
+  payment-service:
+    build:
+      context: .
+      dockerfile: infra/docker/workspace.Dockerfile
+    depends_on:
+      db-migrate-seed:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      PORT: 3002
+      DATABASE_URL: postgresql://parikshahub:parikshahub@postgres:5432/payment_db
+      RABBITMQ_URL: amqp://parikshahub:parikshahub@rabbitmq:5672
+      PAYMENT_GATEWAY_URL: http://payment-gateway:4001
+      SELF_BASE_URL: http://payment-service:3002
+      JWT_SECRET: ${JWT_SECRET:-parikshahub-dev-jwt-secret-change-in-prod}
+    ports:
+      - '3002:3002'
+    command: ['node', 'services/payment-service/dist/index.js']
+
+  exam-operations-service:
+    build:
+      context: .
+      dockerfile: infra/docker/workspace.Dockerfile
+    depends_on:
+      db-migrate-seed:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    environment:
+      PORT: 3003
+      DATABASE_URL: postgresql://parikshahub:parikshahub@postgres:5432/exam_ops_db
+      RABBITMQ_URL: amqp://parikshahub:parikshahub@rabbitmq:5672
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-parikshahub}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-parikshahub123}
+      JWT_SECRET: ${JWT_SECRET:-parikshahub-dev-jwt-secret-change-in-prod}
+    ports:
+      - '3003:3003'
+    command: ['node', 'services/exam-operations-service/dist/index.js']
+
+  assessment-service:
+    build:
+      context: .
+      dockerfile: infra/docker/workspace.Dockerfile
+    depends_on:
+      db-migrate-seed:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    environment:
+      PORT: 3004
+      DATABASE_URL: postgresql://parikshahub:parikshahub@postgres:5432/assessment_db
+      RABBITMQ_URL: amqp://parikshahub:parikshahub@rabbitmq:5672
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-parikshahub}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-parikshahub123}
+      PAYMENT_SERVICE_URL: http://payment-service:3002
+      JWT_SECRET: ${JWT_SECRET:-parikshahub-dev-jwt-secret-change-in-prod}
+    ports:
+      - '3004:3004'
+    command: ['node', 'services/assessment-service/dist/index.js']
+
+  results-service:
+    build:
+      context: .
+      dockerfile: infra/docker/workspace.Dockerfile
+    depends_on:
+      db-migrate-seed:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      PORT: 3005
+      DATABASE_URL: postgresql://parikshahub:parikshahub@postgres:5432/results_db
+      RABBITMQ_URL: amqp://parikshahub:parikshahub@rabbitmq:5672
+      REDIS_URL: redis://redis:6379
+      ASSESSMENT_SERVICE_URL: http://assessment-service:3004
+      JWT_SECRET: ${JWT_SECRET:-parikshahub-dev-jwt-secret-change-in-prod}
+    ports:
+      - '3005:3005'
+    command: ['node', 'services/results-service/dist/index.js']
+
+  integration-service:
+    build:
+      context: .
+      dockerfile: infra/docker/workspace.Dockerfile
+    depends_on:
+      db-migrate-seed:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      PORT: 3006
+      DATABASE_URL: postgresql://parikshahub:parikshahub@postgres:5432/integration_db
+      RABBITMQ_URL: amqp://parikshahub:parikshahub@rabbitmq:5672
+      SMS_VENDOR_URL: http://sms-vendor:4002
+      WHATSAPP_VENDOR_URL: http://whatsapp-vendor:4003
+      JWT_SECRET: ${JWT_SECRET:-parikshahub-dev-jwt-secret-change-in-prod}
+    ports:
+      - '3006:3006'
+    command: ['node', 'services/integration-service/dist/index.js']
+
+  admit-card-worker:
+    build:
+      context: .
+      dockerfile: infra/docker/workspace.Dockerfile
+    depends_on:
+      exam-operations-service:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgresql://parikshahub:parikshahub@postgres:5432/exam_ops_db
+      RABBITMQ_URL: amqp://parikshahub:parikshahub@rabbitmq:5672
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-parikshahub}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-parikshahub123}
+    command: ['node', 'workers/admit-card-worker/dist/index.js']
+
+  scoring-worker:
+    build:
+      context: .
+      dockerfile: infra/docker/workspace.Dockerfile
+    depends_on:
+      assessment-service:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgresql://parikshahub:parikshahub@postgres:5432/assessment_db
+      RABBITMQ_URL: amqp://parikshahub:parikshahub@rabbitmq:5672
+    command: ['node', 'workers/scoring-worker/dist/index.js']
+
+  web:
+    build:
+      context: .
+      dockerfile: infra/docker/web.Dockerfile
+    depends_on:
+      - application-service
+      - payment-service
+      - exam-operations-service
+      - assessment-service
+      - results-service
+      - integration-service
+    ports:
+      - '3000:80'
+
+volumes:
+  postgres_data:
+  redis_data:
+  rabbitmq_data:
+  minio_data:

@@ -1,0 +1,14 @@
+node_modules/
+dist/
+build/
+generated/
+.vite/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+*.log
+coverage/
+.turbo/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,7 @@
+packages:
+  - 'apps/*'
+  - 'services/*'
+  - 'workers/*'
+  - 'simulators/*'
+  - 'packages/*'
+  - 'scripts/*'
